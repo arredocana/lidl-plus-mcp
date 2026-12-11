@@ -1,8 +1,10 @@
-"""Expose Lidl queries over MCP and keep account tools local to stdio."""
+"""Expose Lidl queries through local and remote MCP transports."""
 import argparse
+import asyncio
 from datetime import date, datetime
 from functools import wraps
 from getpass import GetPassWarning, getpass
+import os
 import re
 import sys
 import unicodedata
@@ -31,8 +33,8 @@ def safe_errors(function):
         try:
             return function(*args, **kwargs)
         except SessionExpired:
-            raise ToolError("Link or renew your Lidl Plus account with lidl-plus-mcp login in a terminal on "
-                            "the MCP host, as the same OS user that runs the server.") from None
+            raise ToolError("A Lidl Plus session is required. Ask for the browser sign-in link if supported, "
+                            "or run lidl-plus-mcp login on the MCP host.") from None
         except TransportError as error:
             if error.status == 404:
                 raise ToolError("Lidl did not find the requested record.") from None
@@ -70,11 +72,18 @@ def require_store(value, mode):
         raise ToolError("Use a store identifier returned by find_stores.")
 
 
-def create_server(source, preferences=None, *, public_only=False, port=8000):
+def create_server(source, preferences=None, *, public_only=False, port=8000, browser_link=None):
     if public_only:
         preferences = TemporaryStore()
     if preferences is None:
         preferences = TemporaryStore() if source.mode == "demo" else PreferredStore(source.mode)
+    login_instructions = (
+        "If the user explicitly accepts or asks to link, call begin_account_link with confirmed=true, "
+        "show the returned link, and ask them to sign in on the page. "
+        "After they finish, call check_account_link to check the outcome. "
+        if browser_link is not None
+        else "If the user accepts, give them the login command to run in their own terminal. "
+    )
     local_instructions = (
         "Browse Lidl offers and look up authorized Lidl Plus receipts and coupons. "
         "The demo is fictional and keeps preferences only until the server closes. "
@@ -84,7 +93,8 @@ def create_server(source, preferences=None, *, public_only=False, port=8000):
         "Use the saved store in future requests. Change it only at the user's request. "
         "When a response has account_link_offer_pending=true, call offer_lidl_plus_link. "
         "Only if it returns offer_available, offer optional account linking once and continue with public offers. "
-        "If the user accepts, give them the login command to run in their own terminal. "
+        + login_instructions +
+        "Never include any sign-in secrets in your answer. "
         "Never ask for passwords, tokens, or the login redirect in chat."
     )
     public_instructions = (
@@ -149,8 +159,31 @@ def create_server(source, preferences=None, *, public_only=False, port=8000):
             return result([], "Local session", status="session_saved")
         if not preferences.claim_link_offer():
             return result([], "Local configuration", status="offer_already_shown")
+        if browser_link is not None:
+            return result([], "Local configuration", status="offer_available", optional=True, method="browser")
         return result([], "Local configuration", status="offer_available", optional=True,
                       login_command="lidl-plus-mcp login")
+
+    if browser_link is not None:
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                                idempotentHint=False), structured_output=True)
+        async def begin_account_link(confirmed: bool) -> dict[str, object]:
+            """Create a short-lived sign-in link after the user explicitly agrees to link or renew."""
+            if not confirmed:
+                return {"status": "confirmation_required"}
+            return browser_link.start()
+
+        @server.tool(annotations=READ_ONLY, structured_output=True)
+        async def check_account_link() -> dict[str, object]:
+            """Check if browser sign-in finished. Never returns account credentials."""
+            status = browser_link.status()
+            if status == "idle":
+                try:
+                    if await asyncio.to_thread(source.has_saved_session):
+                        status = "session_saved"
+                except (OSError, Timeout):
+                    status = "session_unavailable"
+            return {"status": status}
 
     @server.tool(annotations=READ_ONLY, structured_output=True)
     @safe_errors
@@ -230,7 +263,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run the MCP server.")
     serve.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio",
-                       help="Use stdio for local account tools, or HTTP for public offers only.")
+                       help="Use stdio or Streamable HTTP.")
+    serve.add_argument("--browser-account-link", action="store_true",
+                       help="Enable authenticated remote account tools and browser sign-in.")
     serve.add_argument("--port", type=int, default=8000, help="Loopback port for Streamable HTTP.")
     serve.add_argument("--live", action="store_true", help="Use live Lidl sources instead of fictional data.")
     commands.add_parser("login", help="Link your own Lidl Plus account interactively.")
@@ -239,6 +274,24 @@ def main():
         if not 1 <= args.port <= 65535:
             serve.error("--port must be between 1 and 65535.")
         source = LiveSource() if args.live else DemoSource()
+        if args.browser_account_link:
+            if not args.live or args.transport != "streamable-http":
+                serve.error("--browser-account-link requires --live and --transport streamable-http.")
+            try:
+                import playwright.async_api
+                import uvicorn
+                from .browser_link import BrowserLink
+
+                link = BrowserLink(os.getenv("LIDL_MCP_PUBLIC_ORIGIN", ""),
+                                   os.getenv("LIDL_MCP_ACCESS_TOKEN", ""), source.credentials)
+            except ImportError:
+                serve.error("Install lidl-plus-mcp[browser] and its Chromium browser first.")
+            except ValueError as error:
+                serve.error(str(error))
+            mcp = create_server(source, port=args.port, browser_link=link)
+            uvicorn.run(link.app(mcp), host="127.0.0.1", port=args.port,
+                        access_log=False, ws_max_size=8192)
+            return
         create_server(source, public_only=args.transport == "streamable-http", port=args.port).run(
             transport=args.transport
         )

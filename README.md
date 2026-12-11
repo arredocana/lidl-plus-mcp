@@ -76,7 +76,30 @@ lidl-plus-mcp serve --live --transport streamable-http --port 8000
 
 The service binds to localhost. On a VPS, publish only `/mcp` through your HTTPS reverse proxy and pass the loopback upstream host header. Add the resulting URL as a custom Streamable HTTP MCP server in each supported client. Only `find_stores` and `search_offers` are available over HTTP. Pass a store ID from the directory when searching. The endpoint does not use or save account sessions or preferences.
 
-Browser-only account linking is currently unavailable. The Lidl Plus client uses a native app callback. The MCP needs a Lidl-authorized web callback before it can complete a browser login from a remote agent.
+## Browser account linking on a VPS
+
+The optional browser mode serves a **single Lidl Plus account** to trusted agents using standard MCP over HTTPS. On the VPS, in a virtual environment:
+
+```sh
+python -m pip install '.[browser]'
+python -m playwright install --with-deps chromium
+```
+
+Run the service as a dedicated, unprivileged user on a host that supports Chromium's sandbox. Supply the HTTPS origin and a random, private bearer token through the service environment. Generate a token with `python -c 'import secrets; print(secrets.token_urlsafe(32))'` and keep it in your service's secret store.
+
+```sh
+LIDL_MCP_PUBLIC_ORIGIN=https://lidl-mcp.example.org \
+LIDL_MCP_ACCESS_TOKEN='replace-with-your-service-token' \
+lidl-plus-mcp serve --live --transport streamable-http --browser-account-link --port 8000
+```
+
+Configure the reverse proxy for that origin to forward `/mcp`, `/link` and `/link/*` to `127.0.0.1:8000`. Use TLS, preserve the `Authorization` header for MCP and the `Origin` header for browser requests, and allow WebSocket upgrades on `/link/socket`. Set the upstream Host header to the loopback address and port. Keep the port private and use one service process per account. Do not log request bodies, authorization headers or WebSocket messages.
+
+Add `https://lidl-mcp.example.org/mcp` to a client that supports Streamable HTTP and an `Authorization: Bearer <your-service-token>` header. Store the token in the client's connector settings. Every client with the token can access the same account data after linking. Use a separate deployment and token for each account.
+
+Ask the agent to find and save your preferred store. It can offer account linking once, then return a short-lived link after you accept. Open it in your browser and choose **Open Lidl sign-in**. Complete the Lidl login in the isolated browser displayed by the server, close the page after confirmation, and return to the agent. Enter credentials only in the Lidl page shown there. The relay sends browser input to your VPS, so use a server you trust. The browser closes after the attempt and the connector stores the refresh token encrypted under the service user. The link does not require an extension, terminal, or a pasted redirect.
+
+Automated tests cover the callback with simulated authorization. Lidl may reject sign-in from a VPS or managed browser, in which case the attempt stops and the agent can still search public offers. A real account sign-in on your VPS remains to be verified.
 
 ## Development
 

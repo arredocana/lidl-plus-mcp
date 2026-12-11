@@ -20,8 +20,14 @@ dependencies = [
   "truststore>=0.10; sys_platform == 'win32'",
 ]
 
+[project.optional-dependencies]
+browser = ["playwright>=1.55,<2", "uvicorn[standard]>=0.31,<1"]
+
 [project.scripts]
 lidl-plus-mcp = "lidl_plus_mcp.server:main"
+
+[tool.setuptools.package-data]
+lidl_plus_mcp = ["web/*.html", "web/*.js"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
