@@ -6,6 +6,8 @@ import re
 
 import httpx
 
+from ..location import store_summary
+
 from . import Snapshot, brand_name, cents, format_size, get, json_data, offer, percent, safe_url, timestamp
 
 
@@ -31,8 +33,8 @@ class Grid(HTMLParser):
 
 
 def stores(client, postal):
-    return [dict(code=s["storeKey"], label=s["name"], address=s["address"], province=s.get("province"))
-            for s in json_data(get(client, STORES)) if s.get("postalCode")==postal]
+    return [store_summary(store) for store in json_data(get(client, STORES))
+            if store.get("postalCode") == postal][:5]
 
 
 def store_offer(row, url):

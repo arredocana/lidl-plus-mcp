@@ -61,9 +61,13 @@ def distance_km(origin, destination):
     return 12742 * asin(sqrt(min(1, max(0, arc))))
 
 
-def nearest_store(center, stores):
-    if center is None:
-        return None
+def store_summary(store, distance=None):
+    return {"code": store["storeKey"], "label": store["name"], "address": store.get("address"),
+            "province": store.get("province"), "postal_code": store.get("postalCode"),
+            "distance_km": round(distance, 2) if distance is not None else None}
+
+
+def rank_stores(center, stores, limit=5):
     candidates = []
     for store in stores:
         location = store.get("location") or {}
@@ -71,11 +75,8 @@ def nearest_store(center, stores):
         point = coordinates(location.get("latitude"), location.get("longitude")) if isinstance(location, dict) else None
         if point is not None and isinstance(code, str) and code:
             candidates.append((distance_km(center, point), code, store))
-    if not candidates:
-        return None
-    distance, code, store = min(candidates, key=lambda match: (match[0], match[1]))
-    return {"code": code, "label": store["name"], "address": store.get("address"),
-            "distance_km": round(distance, 2)}
+    candidates.sort(key=lambda match: (match[0], match[1]))
+    return [store_summary(store, distance) for distance, _, store in candidates[:limit]]
 
 
 class TemporaryStore:

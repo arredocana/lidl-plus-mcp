@@ -1,7 +1,7 @@
 """Invented examples. They do not describe an actual store or account."""
 from datetime import datetime, timedelta
 
-from .location import nearest_store
+from .location import rank_stores
 from .offers import MADRID
 
 STORE_ID = "DEMO01"
@@ -12,16 +12,19 @@ class DemoSource:
     mode = "demo"
 
     def stores(self, postal_code):
-        if postal_code != "28001":
-            return []
-        return [{"code": STORE_ID, "label": "Example Market", "address": "1 Sample Street", "province": "Example Region"}]
-
-    def nearest(self, postal_code):
         centers = {"28001": (40.4, -3.7), "28002": (40.41, -3.7)}
-        return nearest_store(centers.get(postal_code), [{
+        center = centers.get(postal_code)
+        if center is None:
+            return []
+        return rank_stores(center, [{
             "storeKey": STORE_ID, "name": "Example Market", "address": "1 Sample Street",
+            "province": "Example Region", "postalCode": "28001",
             "location": {"latitude": 40.41, "longitude": -3.7},
         }])
+
+    def nearest(self, postal_code):
+        stores = self.stores(postal_code)
+        return stores[0] if stores else None
 
     def offers(self, store_id):
         if store_id != STORE_ID:

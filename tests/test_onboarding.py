@@ -48,6 +48,21 @@ class OnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(offers["account_link_offer_pending"])
         self.assertIsNone(CredentialStore(self.directory).read())
 
+    async def test_offer_search_matches_with_or_without_accents(self):
+        offer = {
+            "external_id": "test-offer", "name": "Café molido", "scope": "ES1000",
+            "starts": "2026-02-01", "ends": "2026-02-28", "pack_cents": 349,
+            "currency": "EUR", "url": "https://example.invalid/coffee",
+        }
+        arguments = {"store_id": "ES1000", "date": "2026-02-10"}
+        with patch.object(LiveSource, "offers", return_value=([offer], False)):
+            server = self.server()
+            for query in ("cafe", "café", "CAFÉ", "tea"):
+                with self.subTest(query=query):
+                    result = await self.call(server, "search_offers", {**arguments, "query": query})
+                    self.assertEqual(len(result["items"]), 0 if query == "tea" else 1)
+        self.assertIsNone(PreferredStore("live", self.directory).read())
+
     async def test_existing_session_suppresses_offer_and_is_reused(self):
         first = self.server()
         await self.save_store(first)

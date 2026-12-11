@@ -33,7 +33,10 @@ class LocationTests(TestCase):
         real_client = httpx.Client
         with patch("lidl_plus_mcp.live.httpx.Client",
                    side_effect=lambda **_: real_client(transport=httpx.MockTransport(respond))):
-            store = LiveSource().nearest("28001")
+            stores = LiveSource().stores("28001")
+        store = stores[0]
+        self.assertEqual([row["code"] for row in stores], ["ES2000", "ES1000"])
+        self.assertEqual(store["postal_code"], "28002")
         self.assertEqual(store["code"], "ES2000")
         self.assertAlmostEqual(store["distance_km"], 0.11)
         self.assertEqual(requests, [POSTAL_ARCHIVE, STORES])

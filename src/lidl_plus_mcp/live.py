@@ -9,7 +9,7 @@ from .lidl.client import LidlClient, REDIRECT, SessionExpired, TransportError, c
 from .lidl.coupons import fetch
 from .lidl.normalize import _normalize_store, parse_amount, parse_date
 from .lidl.provider import documents
-from .location import nearest_store, postal_center
+from .location import postal_center, rank_stores, store_summary
 from .offers import MADRID
 from .offers import lidl
 from .storage import CredentialStore
@@ -65,15 +65,24 @@ class LiveSource:
 
     def stores(self, postal_code):
         with httpx.Client(timeout=15, verify=tls_context()) as client:
-            return lidl.stores(client, postal_code)
+            try:
+                center = postal_center(client, postal_code)
+            except (httpx.HTTPError, ValueError) as error:
+                # A postal-data outage should not hide exact directory matches.
+                exact = lidl.stores(client, postal_code)
+                if exact:
+                    return exact
+                raise error
+            stores = lidl.json_data(lidl.get(client, lidl.STORES))
+        if center is not None:
+            ranked = rank_stores(center, stores)
+            if ranked:
+                return ranked
+        return [store_summary(store) for store in stores if store.get("postalCode") == postal_code][:5]
 
     def nearest(self, postal_code):
-        with httpx.Client(timeout=15, verify=tls_context()) as client:
-            center = postal_center(client, postal_code)
-            if center is None:
-                return None
-            stores = lidl.json_data(lidl.get(client, lidl.STORES))
-        return nearest_store(center, stores)
+        stores = self.stores(postal_code)
+        return stores[0] if stores and stores[0]["distance_km"] is not None else None
 
     def offers(self, store_id):
         # Resolve the selected store before applying any province-specific web price.

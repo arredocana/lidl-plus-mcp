@@ -1,10 +1,11 @@
-"""Expose Lidl queries and a local store preference over MCP stdio."""
+"""Expose Lidl queries over MCP and keep account tools local to stdio."""
 import argparse
 from datetime import date, datetime
 from functools import wraps
 from getpass import GetPassWarning, getpass
 import re
 import sys
+import unicodedata
 import warnings
 import webbrowser
 
@@ -30,7 +31,8 @@ def safe_errors(function):
         try:
             return function(*args, **kwargs)
         except SessionExpired:
-            raise ToolError("Sign in again with lidl-plus-mcp login.") from None
+            raise ToolError("Link or renew your Lidl Plus account with lidl-plus-mcp login in a terminal on "
+                            "the MCP host, as the same OS user that runs the server.") from None
         except TransportError as error:
             if error.status == 404:
                 raise ToolError("Lidl did not find the requested record.") from None
@@ -57,16 +59,23 @@ def input_date(value):
         raise ToolError("Use a valid calendar date.") from None
 
 
+def search_key(text):
+    decomposed = unicodedata.normalize("NFD", text.casefold())
+    return "".join(character for character in decomposed if not unicodedata.combining(character))
+
+
 def require_store(value, mode):
     pattern = r"ES[0-9]{1,10}" if mode == "live" else r"DEMO[0-9]{2}"
     if not re.fullmatch(pattern, value):
         raise ToolError("Use a store identifier returned by find_stores.")
 
 
-def create_server(source, preferences=None):
+def create_server(source, preferences=None, *, public_only=False, port=8000):
+    if public_only:
+        preferences = TemporaryStore()
     if preferences is None:
         preferences = TemporaryStore() if source.mode == "demo" else PreferredStore(source.mode)
-    server = FastMCP("Lidl Plus", instructions=(
+    local_instructions = (
         "Browse Lidl offers and look up authorized Lidl Plus receipts and coupons. "
         "The demo is fictional and keeps preferences only until the server closes. "
         "For offers or coupons, omit store_id unless the user requests a specific store. "
@@ -77,7 +86,14 @@ def create_server(source, preferences=None):
         "Only if it returns offer_available, offer optional account linking once and continue with public offers. "
         "If the user accepts, give them the login command to run in their own terminal. "
         "Never ask for passwords, tokens, or the login redirect in chat."
-    ))
+    )
+    public_instructions = (
+        "Browse current public Lidl offers. Ask for a postal code if the user has not supplied "
+        "a store, call find_stores, then pass the chosen store_id to search_offers. "
+        "This endpoint does not save store preferences or link Lidl Plus accounts."
+    )
+    server = FastMCP("Lidl Plus", instructions=public_instructions if public_only else local_instructions,
+                     host="127.0.0.1", port=port, stateless_http=True, json_response=True)
 
     def result(items, provenance, **metadata):
         return {"mode": source.mode, "source": "Fictional examples" if source.mode == "demo" else provenance,
@@ -86,13 +102,14 @@ def create_server(source, preferences=None):
     @server.tool(annotations=READ_ONLY, structured_output=True)
     @safe_errors
     def find_stores(postal_code: str) -> dict[str, object]:
-        """Find Lidl stores by a five-digit postal code."""
+        """Suggest up to five nearby Lidl stores by postal code without saving a preference."""
         if not re.fullmatch(r"[0-9]{5}", postal_code):
             raise ToolError("Use a five-digit postal code.")
         return result(source.stores(postal_code), "Lidl store directory")
 
     def link_offer_pending():
-        return source.mode == "live" and preferences.link_offer_pending() and preferences.read() is not None
+        return (not public_only and source.mode == "live" and preferences.link_offer_pending()
+                and preferences.read() is not None)
 
     def resolve_store(store_id):
         if store_id is None:
@@ -107,7 +124,7 @@ def create_server(source, preferences=None):
                  structured_output=True)
     @safe_errors
     def set_preferred_store(postal_code: str) -> dict[str, object]:
-        """Save the nearest Lidl locally. Call with a postal code supplied by the user for this purpose."""
+        """Save the nearest Lidl at the user's request. If account_link_offer_pending is true, call offer_lidl_plus_link."""
         if not re.fullmatch(r"[0-9]{5}", postal_code):
             raise ToolError("Use a five-digit postal code.")
         store = source.nearest(postal_code)
@@ -144,6 +161,7 @@ def create_server(source, preferences=None):
             return result([], "Lidl promotions", status="postal_code_required")
         day = input_date(date) if date is not None else datetime.now(MADRID).date().isoformat()
         offers, partial = source.offers(store_id)
+        needle = search_key(query.strip())
         matches = [{
             "id": row["external_id"], "name": row["name"], "scope": row["scope"],
             "scope_type": row.get("scope_type", "store"), "starts": row["starts"], "ends": row["ends"],
@@ -156,7 +174,7 @@ def create_server(source, preferences=None):
                                               if identifier is not None)),
             "source_url": row["url"],
         } for row in offers if row["starts"] and row["ends"] and row["starts"] <= day <= row["ends"]
-            and query.strip().casefold() in row["name"].casefold()]
+            and needle in search_key(row["name"])]
         return result(matches, "Lidl promotions", date=day, partial=partial, store_id=store_id,
                       account_link_offer_pending=link_offer_pending())
 
@@ -189,6 +207,9 @@ def create_server(source, preferences=None):
             return result([], "Lidl Plus coupons", status="postal_code_required")
         return result(source.coupons(store_id), "Lidl Plus coupons", store_id=store_id)
 
+    if public_only:
+        for tool in (set_preferred_store, offer_lidl_plus_link, list_receipts, get_receipt, list_coupons):
+            server.remove_tool(tool.__name__)
     return server
 
 
@@ -207,12 +228,20 @@ def login():
 def main():
     parser = argparse.ArgumentParser(description="Local MCP for Lidl offers and Lidl Plus account queries.")
     commands = parser.add_subparsers(dest="command", required=True)
-    serve = commands.add_parser("serve", help="Run the MCP server over stdio.")
+    serve = commands.add_parser("serve", help="Run the MCP server.")
+    serve.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio",
+                       help="Use stdio for local account tools, or HTTP for public offers only.")
+    serve.add_argument("--port", type=int, default=8000, help="Loopback port for Streamable HTTP.")
     serve.add_argument("--live", action="store_true", help="Use live Lidl sources instead of fictional data.")
     commands.add_parser("login", help="Link your own Lidl Plus account interactively.")
     args = parser.parse_args()
     if args.command == "serve":
-        create_server(LiveSource() if args.live else DemoSource()).run(transport="stdio")
+        if not 1 <= args.port <= 65535:
+            serve.error("--port must be between 1 and 65535.")
+        source = LiveSource() if args.live else DemoSource()
+        create_server(source, public_only=args.transport == "streamable-http", port=args.port).run(
+            transport=args.transport
+        )
         return
     try:
         login()

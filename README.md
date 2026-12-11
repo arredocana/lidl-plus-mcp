@@ -24,6 +24,14 @@ The server waits for a client over standard input and output. Start it through y
 }
 ```
 
+On minimal Debian or Ubuntu hosts, if creating the environment fails because `ensurepip` is missing, install the `python3-venv` package (or the matching version-specific package, such as `python3.11-venv`). Then recreate the virtual environment and install the project inside it.
+
+```sh
+sudo apt install python3-venv
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+```
+
 If your host cannot resolve the command, use the absolute path to the executable in your virtual environment. On Windows it is under `Scripts`; on Linux and macOS it is under `bin`.
 
 Try asking “Show me coffee offers at my nearest Lidl.” The first time, give the agent the demo postal code `28001` when it asks. It can then save the resolved store and use it for offers and coupons. Demo stores, products, prices, receipts and coupons are fictional. Demo tools work without network access. The demo keeps your store choice in memory only. Closing the server clears it. No account login is needed.
@@ -36,10 +44,10 @@ Live setup ranks stores by straight-line distance from the postal-code center. T
 
 | Tool | Purpose |
 | --- | --- |
-| `find_stores` | Find stores by five-digit postal code and return their IDs. |
+| `find_stores` | Suggest up to five nearby stores by straight-line distance from a postal code, with no change to the preferred store. |
 | `set_preferred_store` | Find the closest store for a postal code and save it locally at the user's request. |
 | `offer_lidl_plus_link` | Check and record the one-time optional offer to link a Lidl Plus account. |
-| `search_offers` | Search the preferred store or an explicit store by product name and optional date. Results report validity, price, conditions, geographic scope and source. |
+| `search_offers` | Search the preferred store or an explicit store by product name and optional date. Accented and unaccented searches match the same product names. Results report validity, price, conditions, geographic scope and source. |
 | `list_receipts` | List receipt totals, optionally restricted to an inclusive date range. |
 | `get_receipt` | Read a receipt with its purchased items, discounts, taxes and linked refunds. |
 | `list_coupons` | Read coupons for the preferred store or an explicit store, including activation status and restrictions. |
@@ -48,7 +56,7 @@ Money is represented in integer euro cents. Receipt totals represent amounts pai
 
 ## Connect to Lidl Plus
 
-Run `serve --live` to browse current offers. After you save a preferred store, the agent can offer to link Lidl Plus once. If you skip it, you can keep browsing offers and link the account later. To link, run `lidl-plus-mcp login` in your own terminal. The saved session is reused across chats and local MCP clients running under the same OS user. Sign in on the Lidl page. To retrieve the final `com.lidlplus.app://callback` URL if your browser does not display it, enable **Preserve log** in the browser's Network panel before submitting the login and inspect the final redirect's **Location** response header. Paste the complete redirect into the hidden terminal prompt. The redirect contains a short-lived sign-in code. Keep it private. After signing in, use `["serve", "--live"]` as the arguments in your MCP configuration.
+Run `serve --live` to browse current offers. A connected MCP server can return public offers without a Lidl Plus account. After you explicitly save a preferred store, the agent can offer to link Lidl Plus once. Finding nearby stores or querying an explicit store does not trigger first-time setup. If you skip it, you can keep browsing offers and link the account later. To link, run `lidl-plus-mcp login` in a terminal on the MCP host, using the same OS user as the MCP process. On a headless server, open the sign-in link on your own computer and paste the redirect into the host terminal, never the chat. Restrict access to trusted agents and roles before linking a personal account. The saved session is reused across chats and local MCP clients running under the same OS user. Sign in on the Lidl page. To retrieve the final `com.lidlplus.app://callback` URL if your browser does not display it, enable **Preserve log** in the browser's Network panel before submitting the login and inspect the final redirect's **Location** response header. Paste the complete redirect into the hidden terminal prompt. The redirect contains a short-lived sign-in code. Keep it private. After signing in, use `["serve", "--live"]` as the arguments in your MCP configuration.
 
 The refresh token is encrypted in the current user's application data directory. Keep that directory private. It contains the encryption key as well as the encrypted token. The code only exposes query tools. Use the Lidl Plus app to activate coupons. Lidl's unofficial endpoints can change. The live adapter currently targets a single market. Automated tests use simulated responses. Verification with a live account is pending.
 
@@ -56,7 +64,19 @@ Tool results are visible to the MCP host and may be sent to its model provider. 
 
 ## Agent compatibility
 
-The demo is tested with the official Python MCP client over stdio. Any host that runs a local command on the same machine can use that transport. Grok Bot's hosted stdio processes run on the bot's cloud computer, so they cannot launch this installation on your PC. Dot and Muse have not been verified. This server uses stdio and opens no network listener. [Grok Bot MCP transports](https://docs.grok.com/grok-bot/mcp)
+The demo is tested with the official Python MCP client over stdio. Any host that runs a local command on the same machine can use that transport. Grok Bot's hosted stdio processes run on the bot's cloud computer, so they cannot launch this installation on your PC. Dot and Muse have not been verified. The default stdio server opens no network listener. [Grok Bot MCP transports](https://docs.grok.com/grok-bot/mcp)
+
+## Public offers for web agents
+
+To run the public tools on a server that can be reached by agents over HTTPS:
+
+```sh
+lidl-plus-mcp serve --live --transport streamable-http --port 8000
+```
+
+The service binds to localhost. On a VPS, publish only `/mcp` through your HTTPS reverse proxy and pass the loopback upstream host header. Add the resulting URL as a custom Streamable HTTP MCP server in each supported client. Only `find_stores` and `search_offers` are available over HTTP. Pass a store ID from the directory when searching. The endpoint does not use or save account sessions or preferences.
+
+Browser-only account linking is currently unavailable. The Lidl Plus client uses a native app callback. The MCP needs a Lidl-authorized web callback before it can complete a browser login from a remote agent.
 
 ## Development
 
