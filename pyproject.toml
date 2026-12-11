@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lidl-plus-mcp"
+version = "0.1.0"
+description = "Local MCP tools for Lidl offers and Lidl Plus account queries."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
+dependencies = [
+  "mcp>=1.20,<2",
+  "httpx>=0.27,<1",
+  "cryptography>=43",
+  "platformdirs>=4",
+  "filelock>=3.16",
+  "tzdata",
+  "truststore>=0.10; sys_platform == 'win32'",
+]
+
+[project.scripts]
+lidl-plus-mcp = "lidl_plus_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
