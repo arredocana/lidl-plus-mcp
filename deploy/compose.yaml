@@ -1,0 +1,17 @@
+services:
+  lidl-mcp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    network_mode: host
+    init: true
+    shm_size: 512m
+    env_file: .env
+    volumes:
+      - lidl-data:/var/lib/lidl-mcp
+    security_opt:
+      - seccomp=./seccomp_profile.json
+    restart: unless-stopped
+
+volumes:
+  lidl-data:

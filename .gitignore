@@ -10,3 +10,4 @@ dist/
 *.db*
 *.sqlite*
 session*
+/deploy/seccomp_profile.json

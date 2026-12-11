@@ -1,32 +1,50 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 import unittest
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from lidl_plus_mcp.browser_link import BrowserLink, allowed_request
 from lidl_plus_mcp.live import LiveSource
 from lidl_plus_mcp.location import PreferredStore
+from lidl_plus_mcp.mcp_auth import ACCOUNT_SCOPE, AccountOAuth
 from lidl_plus_mcp.server import create_server
 from lidl_plus_mcp.storage import CredentialStore
 
 
 class BrowserLinkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.credentials = CredentialStore(self.directory)
         self.origin = "https://lidl-mcp.example.test"
-        self.token = "example-test-token-" + "0" * 25
-        self.link = BrowserLink(self.origin, self.token, self.credentials)
+        self.oauth = AccountOAuth(self.origin, "https://issuer.example.test/realm",
+                                  "https://issuer.example.test/keys", "fixture-account-owner")
+        jwk = jwt.algorithms.RSAAlgorithm.to_jwk(self.signing_key.public_key(), as_dict=True)
+        self.oauth.key_for = AsyncMock(return_value=jwk)
+        self.link = BrowserLink(self.origin, self.credentials)
         self.headers = {"origin": self.origin}
         mcp = create_server(LiveSource(self.credentials), PreferredStore("live", self.directory),
-                            browser_link=self.link)
+                            browser_link=self.link, oauth=self.oauth)
         self.client = TestClient(self.link.app(mcp), base_url="http://127.0.0.1:8000")
+
+    def issue(self, client="fixture-agent", **changes):
+        now = int(time())
+        claims = {"iss": self.oauth.issuer, "aud": self.oauth.resource, "sub": self.oauth.owner_subject,
+                  "exp": now + 300, "iat": now, "scope": ACCOUNT_SCOPE, "client_id": client}
+        return jwt.encode({**claims, **changes}, self.signing_key, algorithm="RS256",
+                          headers={"kid": "fixture-signing-key", "typ": "at+jwt"})
 
     def initialize(self, authorization=None):
         headers = {"Accept": "application/json, text/event-stream"}
@@ -40,12 +58,18 @@ class BrowserLinkTests(unittest.TestCase):
 
     def test_account_tools_require_token_and_portal_keeps_links_out_of_requests(self):
         with self.client:
-            self.assertEqual(self.initialize().status_code, 401)
+            missing = self.initialize()
+            self.assertEqual(missing.status_code, 401)
+            self.assertIn('resource_metadata="' + self.origin, missing.headers["WWW-Authenticate"])
+            metadata = self.client.get("/.well-known/oauth-protected-resource/mcp").json()
+            self.assertEqual(metadata["resource"], self.oauth.resource)
+            self.assertEqual(metadata["authorization_servers"], [self.oauth.issuer])
+            self.assertEqual(metadata["scopes_supported"], [ACCOUNT_SCOPE])
             self.assertEqual(self.initialize("Bearer another-test-token").status_code, 401)
-            self.assertEqual(self.initialize("Bearer " + self.token).status_code, 200)
+            self.assertEqual(self.initialize("Bearer " + self.issue()).status_code, 200)
             listing = self.client.post("/mcp", headers={
                 "Accept": "application/json, text/event-stream",
-                "Authorization": "Bearer " + self.token,
+                "Authorization": "Bearer " + self.issue(),
                 "MCP-Protocol-Version": "2025-11-25",
             }, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             self.assertEqual(listing.status_code, 200)
@@ -55,8 +79,22 @@ class BrowserLinkTests(unittest.TestCase):
             portal = self.client.get("/link")
             self.assertEqual(portal.headers["Cache-Control"], "no-store")
             self.assertIn("frame-ancestors 'none'", portal.headers["Content-Security-Policy"])
-            self.assertNotIn(self.token, portal.text)
+            self.assertNotIn(self.oauth.owner_subject, portal.text)
             self.assertEqual(self.client.get("/link/client.js").status_code, 200)
+
+    def test_token_is_bound_to_the_resource_owner_and_scope(self):
+        cases = (
+            ({"aud": "https://other.example.test/mcp"}, 401),
+            ({"iss": "https://other.example.test/realm"}, 401),
+            ({"sub": "different-user"}, 401),
+            ({"scope": "profile"}, 403),
+            ({"exp": int(time()) - 1}, 401),
+        )
+        with self.client:
+            for changes, expected in cases:
+                with self.subTest(changes=changes):
+                    response = self.initialize("Bearer " + self.issue(**changes))
+                    self.assertEqual(response.status_code, expected, response.text)
 
     def test_managed_browser_limits_navigation_to_lidl(self):
         self.assertTrue(allowed_request("https://accounts.lidl.com/Account/Login", "Document"))

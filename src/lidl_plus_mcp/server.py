@@ -72,7 +72,9 @@ def require_store(value, mode):
         raise ToolError("Use a store identifier returned by find_stores.")
 
 
-def create_server(source, preferences=None, *, public_only=False, port=8000, browser_link=None):
+def create_server(source, preferences=None, *, public_only=False, port=8000, browser_link=None, oauth=None):
+    if browser_link is not None and (oauth is None or public_only):
+        raise ValueError("Browser linking requires an OAuth-protected account server.")
     if public_only:
         preferences = TemporaryStore()
     if preferences is None:
@@ -103,7 +105,8 @@ def create_server(source, preferences=None, *, public_only=False, port=8000, bro
         "This endpoint does not save store preferences or link Lidl Plus accounts."
     )
     server = FastMCP("Lidl Plus", instructions=public_instructions if public_only else local_instructions,
-                     host="127.0.0.1", port=port, stateless_http=True, json_response=True)
+                     host="127.0.0.1", port=port, stateless_http=True, json_response=True,
+                     auth=oauth.settings if oauth is not None else None, token_verifier=oauth)
 
     def result(items, provenance, **metadata):
         return {"mode": source.mode, "source": "Fictional examples" if source.mode == "demo" else provenance,
@@ -281,14 +284,17 @@ def main():
                 import playwright.async_api
                 import uvicorn
                 from .browser_link import BrowserLink
+                from .mcp_auth import AccountOAuth
 
-                link = BrowserLink(os.getenv("LIDL_MCP_PUBLIC_ORIGIN", ""),
-                                   os.getenv("LIDL_MCP_ACCESS_TOKEN", ""), source.credentials)
+                link = BrowserLink(os.getenv("LIDL_MCP_PUBLIC_ORIGIN", ""), source.credentials)
+                oauth = AccountOAuth(link.origin, os.getenv("LIDL_MCP_OAUTH_ISSUER", ""),
+                                     os.getenv("LIDL_MCP_OAUTH_JWKS_URL", ""),
+                                     os.getenv("LIDL_MCP_OAUTH_OWNER_SUBJECT", ""))
             except ImportError:
                 serve.error("Install lidl-plus-mcp[browser] and its Chromium browser first.")
             except ValueError as error:
                 serve.error(str(error))
-            mcp = create_server(source, port=args.port, browser_link=link)
+            mcp = create_server(source, port=args.port, browser_link=link, oauth=oauth)
             uvicorn.run(link.app(mcp), host="127.0.0.1", port=args.port,
                         access_log=False, ws_max_size=8192)
             return

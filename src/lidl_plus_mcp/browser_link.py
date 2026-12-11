@@ -42,17 +42,12 @@ class Attempt:
 
 
 class BrowserLink:
-    def __init__(self, base_url, access_token, credentials):
+    def __init__(self, base_url, credentials):
         url = urlsplit(base_url)
         if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None or
                 url.path not in ("", "/") or url.query or url.fragment):
             raise ValueError("LIDL_MCP_PUBLIC_ORIGIN must be an HTTPS origin without a path.")
-        if len(access_token) < 32 or not access_token.isascii() or not all(
-            char.isalnum() or char in "-_" for char in access_token
-        ):
-            raise ValueError("LIDL_MCP_ACCESS_TOKEN must be a random URL-safe token of at least 32 characters.")
         self.origin = f"https://{url.netloc}"
-        self.bearer = ("Bearer " + access_token).encode()
         self.credentials = credentials
         self.attempt = None
 
@@ -226,22 +221,14 @@ class BrowserLink:
             async with inner.router.lifespan_context(inner):
                 yield
 
-        async def authorized(scope, receive, send):
-            if scope["type"] != "http":
-                await send({"type": "websocket.close", "code": 1008})
-                return
-            matches = [value for name, value in scope["headers"] if name == b"authorization"]
-            if len(matches) != 1 or not compare_digest(matches[0], self.bearer):
-                response = Response(status_code=401, headers={"WWW-Authenticate": "Bearer", **VIEWER_HEADERS})
-                await response(scope, receive, send)
-                return
-            await inner(scope, receive, send)
+        if mcp.settings.auth is None:
+            raise ValueError("Browser linking requires an OAuth-protected MCP server.")
 
         return Starlette(lifespan=lifespan, routes=[
             Route("/link", self.viewer),
             Route("/link/client.js", self.script),
             WebSocketRoute("/link/socket", self.connect),
-            Mount("/", app=authorized),
+            Mount("/", app=inner),
         ])
 
 

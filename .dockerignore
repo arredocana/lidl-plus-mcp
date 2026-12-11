@@ -1,0 +1,16 @@
+*
+!.dockerignore
+!LICENSE
+!README.md
+!THIRD_PARTY_NOTICES.txt
+!pyproject.toml
+!src/
+!src/**
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/.env*
+**/*.key
+**/*.db*
+**/*.sqlite*
+**/session*
